@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import numpy as np
-from sionna.fec.ldpc import LDPCBPDecoder
+from sionna.phy.fec.ldpc.decoding import LDPCBPDecoder
 import scipy.sparse as sp
 
 class Evaluator:

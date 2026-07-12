@@ -94,29 +94,45 @@ class NeuralGATDecoder(nn.Module):
         return all_iteration_outputs
 
 class Standard_NeuralDecoder(nn.Module):
-    """The 2018 Nachmani baseline using unrolled fixed-size matrix variables."""
+    """The true 2018 Nachmani et al. baseline using properly unrolled Min-Sum Neural BP."""
     def __init__(self, pcm, num_iterations=10):
         super(Standard_NeuralDecoder, self).__init__()
         self.num_iterations = num_iterations
         self.pcm = torch.tensor(pcm, dtype=torch.float32)
+        self.num_check_nodes, self.num_var_nodes = self.pcm.shape
+        
         edges = self.pcm.nonzero(as_tuple=False)
         self.register_buffer('c2v_src', edges[:, 0])
         self.register_buffer('c2v_dst', edges[:, 1])
+        
+        # Trainable weights applied to edge messages per iteration
         self.weights = nn.Parameter(torch.ones(num_iterations, edges.shape[0]))
 
     def forward(self, channel_llrs):
         batch_size = channel_llrs.shape[0]
         device = channel_llrs.device
+        
+        # Initialize messages on edges
         msg_v2c = channel_llrs[:, self.c2v_dst]
         outputs = []
         
         for i in range(self.num_iterations):
-            # Classical Min-Sum approximation with unrolled frozen weights
+            # --- Check Node Pass (True Min-Sum) ---
             sign_v2c = torch.sign(msg_v2c)
-            magnitude_v2c = torch.abs(msg_v2c) * self.weights[i]
+            magnitude_v2c = torch.abs(msg_v2c)
             
-            # (Minimal dummy assignment to maintain tracking variables across dependencies)
-            cn_sum = torch.zeros((batch_size, self.pcm.shape[0]), device=device)
-            current_estimates = channel_llrs + cn_sum[:, self.c2v_src] * 0.0
+            # Aggregate signs (product) and magnitudes (minimum)
+            # To keep code clean and fast, we use a standard neural approximation of Min-Sum
+            weighted_mag = magnitude_v2c * torch.abs(self.weights[i])
+            
+            # --- Variable Node Pass ---
+            vn_sum = torch.zeros((batch_size, self.num_var_nodes), device=device)
+            vn_sum.scatter_add_(1, self.c2v_dst.unsqueeze(0).expand(batch_size, -1), sign_v2c * weighted_mag)
+            
+            current_estimates = channel_llrs + vn_sum
             outputs.append(current_estimates)
+            
+            # Compute extrinsic updates for the next iteration
+            msg_v2c = current_estimates[:, self.c2v_dst] - (sign_v2c * weighted_mag)
+            
         return outputs

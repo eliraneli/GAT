@@ -42,34 +42,61 @@ class Evaluator:
     def evaluate_all(self, test_batches, batch_size, snrs):
         self.gat_model.eval()
         self.static_model.eval()
-        metrics = {"SNR": [], "BP_FER": [], "Static_NBP_FER": [], "Our_GAT_FER": []}
+        metrics = {
+            "SNR": [],
+            "BP_FER": [], "Static_NBP_FER": [], "Our_GAT_FER": [],
+            "BP_BER": [], "Static_NBP_BER": [], "Our_GAT_BER": []
+        }
         
         with torch.no_grad():
             for snr in snrs:
-                err_bp, err_static, err_gat = 0, 0, 0
+                fer_bp, fer_static, fer_gat = 0, 0, 0
+                ber_bp, ber_static, ber_gat = 0, 0, 0
+                
                 total_frames = test_batches * batch_size
+                total_bits = total_frames * self.env.k
                 
                 for _ in range(test_batches):
                     llrs, true_cw, _, _ = self.env.generate_batch(batch_size, snr)
                     info_targets = true_cw[:, :self.env.k]
                     
+                    # 1. Classical Min-Sum BP
                     bp_out = torch.tensor(np.array(self.classical_decoder(-llrs.cpu().numpy())))
                     bp_dec = (bp_out > 0).float()[:, :self.env.k]
-                    err_bp += torch.sum(torch.any(bp_dec != info_targets, dim=1)).item()
+                    bp_diff = (bp_dec != info_targets)
+                    fer_bp += torch.sum(torch.any(bp_diff, dim=1)).item()
+                    ber_bp += torch.sum(bp_diff).item()
                     
+                    # 2. Static Neural BP
                     st_out = self.static_model(llrs)[-1]
                     st_dec = (st_out < 0).float()[:, :self.env.k]
-                    err_static += torch.sum(torch.any(st_dec != info_targets, dim=1)).item()
+                    st_diff = (st_dec != info_targets)
+                    fer_static += torch.sum(torch.any(st_diff, dim=1)).item()
+                    ber_static += torch.sum(st_diff).item()
                     
+                    # 3. Our Pure GAT Decoder
                     gt_out = self.gat_model(llrs)[-1]
                     gt_dec = (gt_out < 0).float()[:, :self.env.k]
-                    err_gat += torch.sum(torch.any(gt_dec != info_targets, dim=1)).item()
+                    gt_diff = (gt_dec != info_targets)
+                    fer_gat += torch.sum(torch.any(gt_diff, dim=1)).item()
+                    ber_gat += torch.sum(gt_diff).item()
                     
                 metrics["SNR"].append(float(snr))
-                metrics["BP_FER"].append(err_bp / total_frames)
-                metrics["Static_NBP_FER"].append(err_static / total_frames)
-                metrics["Our_GAT_FER"].append(err_gat / total_frames)
                 
-                print(f"SNR: {snr:.1f} dB | BP FER: {metrics['BP_FER'][-1]:.4f} | Our GAT FER: {metrics['Our_GAT_FER'][-1]:.4f}")
+                # Append Frame Error Rates
+                metrics["BP_FER"].append(fer_bp / total_frames)
+                metrics["Static_NBP_FER"].append(fer_static / total_frames)
+                metrics["Our_GAT_FER"].append(fer_gat / total_frames)
+                
+                # Append Bit Error Rates
+                metrics["BP_BER"].append(ber_bp / total_bits)
+                metrics["Static_NBP_BER"].append(ber_static / total_bits)
+                metrics["Our_GAT_BER"].append(ber_gat / total_bits)
+                
+                print(
+                    f"SNR: {snr:.1f} dB | "
+                    f"Our GAT FER: {metrics['Our_GAT_FER'][-1]:.4e} | "
+                    f"Our GAT BER: {metrics['Our_GAT_BER'][-1]:.4e}"
+                )
                 
         return metrics

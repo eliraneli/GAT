@@ -283,34 +283,32 @@ def main():
         except Exception as e:
             print(f"[SKIPPED] NVIDIA training failed due to CLI options. Ensure your local copy has a custom CLI parser.")
 
-    if args.include_ecct:
+if args.include_ecct:
         print(f"\n=== [STAGE 4] Synchronous Train -> Test: ECCT Transformer ===")
         ecct_dir = os.path.abspath(os.path.join(BASE_DIR, "..", "ecct"))
-        ecct_db_dir = os.path.join(ecct_dir, "Codes_DB")
-        os.makedirs(ecct_db_dir, exist_ok=True)
         
-        # Stage using general code token format to force direct file reading
-        staged_filename = f"{c_type}_N{env.n}_K{env.k}.alist"
-        # staged_path = os.path.join(ecct_db_dir, staged_filename)
-        # shutil.copy2(matrix_path, staged_path)
-        # print(f"Staged matrix into ECCT environment database: {staged_path}")
-        
-        # # Run using mapped baseline tokens
-        # ecct_train_cmd = f"python Main.py --code_type={c_type} --code_n={env.n} --code_k={env.k} --epochs=20"
-        # run_baseline_repo_synchronous(ecct_train_cmd, ecct_dir)
-        
-        # ecct_test_cmd = f"python Main.py --code_type={c_type} --code_n={env.n} --code_k={env.k} --evaluate"
-        #ecct_test_cmd = f"python pipeline_runner.py --code_type BCH --code_n 63 --code_k 27 --epochs 20 --snr_train 4 --snr_test 4 --workers 0"
-        # Inside main.py (STAGE 4)
-        ecct_test_cmd = f"python ecct_pipeline.py --code_type {c_type} --code_n {env.n} --code_k {env.k} --epochs 20 --snr_train 4 --snr_test 4 --workers 0"
+        # Pass matrix_path directly to ensure parity check matrix alignment
+        ecct_test_cmd = (
+            f"python ecct_pipeline.py "
+            f"--code_path '{matrix_path}' "
+            f"--code_type {c_type} --code_n {env.n} --code_k {env.k} "
+            f"--epochs {args.epochs} --snr_train '{snr_train_str}' --snr_test '{snr_test_str}' "
+            f"--workers 0"
+        )
         ecct_out = run_baseline_repo_synchronous(ecct_test_cmd, ecct_dir)
         
         ecct_fers = parse_external_logs(ecct_out, [r"ebno.*?fer\s*[:=]\s*([\d.e-]+)"])
+        ecct_bers = parse_external_logs(ecct_out, [r"ebno.*?ber\s*[:=]\s*([\d.e-]+)"])
+        
         if len(ecct_fers) == len(test_snrs):
-            plot_registry["ECCT_Transformer"] = (ecct_fers, 'c:d', "ECCT Transformer (Choukroun '22)")
+            fer_plot_registry["ECCT_Transformer"] = (ecct_fers, 'c:d', "ECCT Transformer (Choukroun '22)")
             unified_results["ECCT_Transformer_FER"] = ecct_fers
+        if len(ecct_bers) == len(test_snrs):
+            ber_plot_registry["ECCT_Transformer"] = (ecct_bers, 'c:d', "ECCT Transformer (Choukroun '22)")
+            unified_results["ECCT_Transformer_BER"] = ecct_bers
         else:
             print(f"[ERROR] ECCT parsed output dimensions ({len(ecct_fers)}) mismatched test SNRs.")
+            print(f"[ERROR] ECCT parsed output dimensions ({len(ecct_bers)}) mismatched test SNRs.")
 
     if args.include_ddecc:
         print(f"\n=== [STAGE 5] Synchronous Train -> Test: DDECC Diffusion ===")

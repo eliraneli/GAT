@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 
 class PureGAT_ModulationLayer(nn.Module):
-    """Surgically injects a Multi-Head Graph Attention mechanism on top of the physical soft-min backbone."""
+    """Injects Multi-Head Graph Attention on top of the physical soft-min backbone."""
     def __init__(self, num_nodes, num_edges, hidden_dim=16, num_heads=4):
         super(PureGAT_ModulationLayer, self).__init__()
         self.num_heads = num_heads
@@ -41,7 +41,7 @@ class PureGAT_ModulationLayer(nn.Module):
         return damping_scalars
 
 class NeuralGATDecoder(nn.Module):
-    """An unrolled, layer-by-layer physics-preserving graph neural decoder."""
+    """Physics-preserving unrolled graph neural decoder."""
     def __init__(self, pcm, num_iterations=10):
         super(NeuralGATDecoder, self).__init__()
         self.num_iterations = num_iterations
@@ -69,7 +69,7 @@ class NeuralGATDecoder(nn.Module):
         for i in range(self.num_iterations):
             iter_ratio = torch.tensor([i / self.num_iterations], device=device).view(1, 1)
             
-            # --- 1. Pure Mathematical Check Node Pass ---
+            # Check Node Pass
             magnitude_v2c = torch.clamp(torch.abs(msg_v2c), min=1e-6, max=25.0)
             phi_v2c = -torch.log(torch.tanh(magnitude_v2c / 2.0))
             
@@ -79,11 +79,11 @@ class NeuralGATDecoder(nn.Module):
             extrinsic_phi = torch.clamp(cn_sum[:, self.c2v_src] - phi_v2c, min=1e-6, max=25.0)
             msg_c2v_pure = -torch.log(torch.tanh(extrinsic_phi / 2.0))
             
-            # --- 2. Apply Surgical Graph Attention Modulators ---
+            # GAT Edge Modulation
             penalties = self.gat_layers[i](msg_v2c, abs_channel_llr, self.c2v_src, self.c2v_dst, iter_ratio)
             msg_c2v = msg_c2v_pure * penalties
             
-            # --- 3. Variable Node Aggregation Pass ---
+            # Variable Node Aggregation
             vn_sum = torch.zeros((batch_size, self.num_var_nodes), device=device)
             vn_sum.scatter_add_(1, self.c2v_dst.unsqueeze(0).expand(batch_size, -1), msg_c2v)
             
@@ -94,7 +94,7 @@ class NeuralGATDecoder(nn.Module):
         return all_iteration_outputs
 
 class Standard_NeuralDecoder(nn.Module):
-    """The true 2018 Nachmani et al. baseline using properly unrolled Min-Sum Neural BP."""
+    """Standard unrolled Neural Belief Propagation (Nachmani et al.)."""
     def __init__(self, pcm, num_iterations=10):
         super(Standard_NeuralDecoder, self).__init__()
         self.num_iterations = num_iterations
@@ -105,34 +105,36 @@ class Standard_NeuralDecoder(nn.Module):
         self.register_buffer('c2v_src', edges[:, 0])
         self.register_buffer('c2v_dst', edges[:, 1])
         
-        # Trainable weights applied to edge messages per iteration
+        # Learnable damping weights per iteration edge
         self.weights = nn.Parameter(torch.ones(num_iterations, edges.shape[0]))
 
     def forward(self, channel_llrs):
         batch_size = channel_llrs.shape[0]
         device = channel_llrs.device
         
-        # Initialize messages on edges
         msg_v2c = channel_llrs[:, self.c2v_dst]
         outputs = []
         
         for i in range(self.num_iterations):
-            # --- Check Node Pass (True Min-Sum) ---
-            sign_v2c = torch.sign(msg_v2c)
-            magnitude_v2c = torch.abs(msg_v2c)
+            # 1. Bipartite Check Node Message Passing
+            magnitude_v2c = torch.clamp(torch.abs(msg_v2c), min=1e-6, max=25.0)
+            phi_v2c = -torch.log(torch.tanh(magnitude_v2c / 2.0))
             
-            # Aggregate signs (product) and magnitudes (minimum)
-            # To keep code clean and fast, we use a standard neural approximation of Min-Sum
-            weighted_mag = magnitude_v2c * torch.abs(self.weights[i])
+            cn_sum = torch.zeros((batch_size, self.num_check_nodes), device=device)
+            cn_sum.scatter_add_(1, self.c2v_src.unsqueeze(0).expand(batch_size, -1), phi_v2c)
             
-            # --- Variable Node Pass ---
+            extrinsic_phi = torch.clamp(cn_sum[:, self.c2v_src] - phi_v2c, min=1e-6, max=25.0)
+            msg_c2v_pure = -torch.log(torch.tanh(extrinsic_phi / 2.0))
+            
+            # Damped Check Node Update
+            msg_c2v = msg_c2v_pure * self.weights[i].unsqueeze(0)
+            
+            # 2. Variable Node Pass
             vn_sum = torch.zeros((batch_size, self.num_var_nodes), device=device)
-            vn_sum.scatter_add_(1, self.c2v_dst.unsqueeze(0).expand(batch_size, -1), sign_v2c * weighted_mag)
+            vn_sum.scatter_add_(1, self.c2v_dst.unsqueeze(0).expand(batch_size, -1), msg_c2v)
             
             current_estimates = channel_llrs + vn_sum
             outputs.append(current_estimates)
-            
-            # Compute extrinsic updates for the next iteration
-            msg_v2c = current_estimates[:, self.c2v_dst] - (sign_v2c * weighted_mag)
+            msg_v2c = current_estimates[:, self.c2v_dst] - msg_c2v
             
         return outputs

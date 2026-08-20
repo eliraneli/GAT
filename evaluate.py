@@ -22,7 +22,7 @@ class Evaluator:
         
         for snr in snr_list:
             llrs, true_cw, _, _ = self.env.generate_batch(batch_size, snr)
-            targets = 1.0 - true_cw.float()
+            targets = true_cw.float()
             
             self.gat_opt.zero_grad()
             gat_outs = self.gat_model(llrs)
@@ -69,14 +69,14 @@ class Evaluator:
                     
                     # 2. Static Neural BP
                     st_out = self.static_model(llrs)[-1]
-                    st_dec = (st_out < 0).float()[:, :self.env.k]
+                    st_dec = (st_out > 0.0).float()[:, :self.env.k]
                     st_diff = (st_dec != info_targets)
                     fer_static += torch.sum(torch.any(st_diff, dim=1)).item()
                     ber_static += torch.sum(st_diff).item()
                     
                     # 3. Our Pure GAT Decoder
                     gt_out = self.gat_model(llrs)[-1]
-                    gt_dec = (gt_out < 0).float()[:, :self.env.k]
+                    gt_dec = (gt_out > 0.0).float()[:, :self.env.k]
                     gt_diff = (gt_dec != info_targets)
                     fer_gat += torch.sum(torch.any(gt_diff, dim=1)).item()
                     ber_gat += torch.sum(gt_diff).item()
